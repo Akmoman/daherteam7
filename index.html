@@ -1,0 +1,686 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>حجز ملعب فريق الظاهر الرياضي</title>
+    
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@300;400;600;700&display=swap" rel="stylesheet">
+    
+    <style>
+        body { font-family: 'Cairo', sans-serif; }
+        ::-webkit-scrollbar { width: 8px; }
+        ::-webkit-scrollbar-track { background: #f1f1f1; }
+        ::-webkit-scrollbar-thumb { background: #15803d; border-radius: 4px; }
+        ::-webkit-scrollbar-thumb:hover { background: #14532d; }
+
+        /* شريط الأخبار المتحرك */
+        .news-ticker-container {
+            overflow: hidden;
+            white-space: nowrap;
+            position: relative;
+        }
+        .news-ticker-content {
+            display: inline-block;
+            animation: ticker 30s linear infinite;
+            padding-right: 100%; /* Start from off-screen */
+        }
+        @keyframes ticker {
+            0% { transform: translate3d(0, 0, 0); }
+            100% { transform: translate3d(100%, 0, 0); } /* Direction for RTL */
+        }
+    </style>
+
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+</head>
+<body class="bg-gray-50 text-gray-800">
+    <div id="root"></div>
+
+    <script type="text/babel" data-type="module">
+        import React, { useState, useEffect } from 'https://esm.sh/react@18.2.0?dev';
+        import { createRoot } from 'https://esm.sh/react-dom@18.2.0/client?dev';
+        import { Calendar, Clock, MapPin, Phone, User, CheckCircle, XCircle, Info, Trophy, Star, Loader2, WifiOff, Database, Download, FileSpreadsheet, Lock, Unlock, LogOut, Trash2, FileText, Megaphone, Plus, X } from 'https://esm.sh/lucide-react@0.292.0?dev&deps=react@18.2.0';
+        
+        // استيراد مكتبات Firebase
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
+        import { getAnalytics } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-analytics.js";
+        import { getFirestore, collection, addDoc, query, onSnapshot, orderBy, getDocs, deleteDoc, doc } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js";
+
+        // ---------------------------------------------------------
+        // ⚙️ إعدادات فايربيس
+        // ---------------------------------------------------------
+        const firebaseConfig = {
+            apiKey: "AIzaSyAffSkbM4yXDON0ASVwRCr165_Gu_yGPF4",
+            authDomain: "aldhahir-stadium.firebaseapp.com",
+            projectId: "aldhahir-stadium",
+            storageBucket: "aldhahir-stadium.firebasestorage.app",
+            messagingSenderId: "561631723946",
+            appId: "1:561631723946:web:d17f9e8a95ed860b856bd3",
+            measurementId: "G-MC7EQL2GKQ"
+        };
+        // ---------------------------------------------------------
+
+        // تهيئة التطبيق
+        let db = null;
+        let isOnlineMode = false;
+
+        try {
+            const app = initializeApp(firebaseConfig);
+            getAnalytics(app);
+            db = getFirestore(app);
+            isOnlineMode = true;
+            console.log("✅ تم الاتصال بقاعدة بيانات Firebase");
+        } catch (error) {
+            console.error("❌ خطأ في الاتصال بـ Firebase:", error);
+            isOnlineMode = false;
+        }
+
+        const BookingApp = () => {
+            const [selectedDate, setSelectedDate] = useState(new Date().toISOString().split('T')[0]);
+            const [selectedTime, setSelectedTime] = useState(null);
+            const [customerName, setCustomerName] = useState('');
+            const [customerPhone, setCustomerPhone] = useState('');
+            const [showModal, setShowModal] = useState(false);
+            const [showSuccess, setShowSuccess] = useState(false);
+            const [loading, setLoading] = useState(true);
+            
+            // حالة المسؤول (Admin State)
+            const [isAdmin, setIsAdmin] = useState(false);
+
+            // bookings: يستخدم لرسم التقويم والتحقق
+            const [bookings, setBookings] = useState({});
+            // fullBookingsList: قائمة كاملة (للمسؤول فقط)
+            const [fullBookingsList, setFullBookingsList] = useState([]);
+            // الأخبار
+            const [newsItems, setNewsItems] = useState([]); 
+            const [newNewsText, setNewNewsText] = useState('');
+
+            // تحميل البيانات
+            useEffect(() => {
+                if (isOnlineMode && db) {
+                    // 1. تحميل الحجوزات
+                    const qBookings = query(collection(db, "bookings"), orderBy("date", "desc"));
+                    const unsubscribeBookings = onSnapshot(qBookings, (snapshot) => {
+                        const bookingsData = {};
+                        const fullList = [];
+                        
+                        snapshot.forEach((doc) => {
+                            const data = doc.data();
+                            if (!bookingsData[data.date]) bookingsData[data.date] = {};
+                            bookingsData[data.date][data.time] = data;
+                            
+                            fullList.push(data);
+                        });
+                        
+                        setBookings(bookingsData);
+                        setFullBookingsList(fullList);
+                        setLoading(false);
+                    }, (err) => {
+                        console.error("فشل جلب البيانات:", err);
+                        setLoading(false);
+                    });
+
+                    // 2. تحميل الأخبار
+                    const qNews = query(collection(db, "news"), orderBy("createdAt", "desc"));
+                    const unsubscribeNews = onSnapshot(qNews, (snapshot) => {
+                        const newsList = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+                        setNewsItems(newsList);
+                    });
+
+                    return () => {
+                        unsubscribeBookings();
+                        unsubscribeNews();
+                    };
+                } else {
+                    // الوضع المحلي
+                    const saved = localStorage.getItem('aldhahirFieldBookings');
+                    if (saved) {
+                        const parsed = JSON.parse(saved);
+                        const formatted = {};
+                        const list = [];
+                        Object.keys(parsed).forEach(date => {
+                            formatted[date] = {};
+                            if(Array.isArray(parsed[date])) {
+                                parsed[date].forEach(time => {
+                                    const item = { date, time, name: "محلي", phone: "-" };
+                                    formatted[date][time] = item;
+                                    list.push(item);
+                                });
+                            }
+                        });
+                        setBookings(formatted);
+                        setFullBookingsList(list);
+                    }
+
+                    const savedNews = localStorage.getItem('aldhahirNews');
+                    if (savedNews) {
+                        setNewsItems(JSON.parse(savedNews));
+                    } else {
+                        setNewsItems([{ id: 1, text: 'أهلاً بكم في موقع حجز فريق الظاهر الرياضي' }]);
+                    }
+                    setLoading(false);
+                }
+            }, []);
+
+            const timeSlots = [
+                '4:00 مساءً', '5:00 مساءً', '6:00 مساءً', '7:00 مساءً', 
+                '8:00 مساءً', '9:00 مساءً', '10:00 مساءً', '11:00 مساءً', '12:00 صباحاً'
+            ];
+
+            const handleDateChange = (e) => {
+                setSelectedDate(e.target.value);
+                setSelectedTime(null);
+            };
+
+            const isBooked = (date, time) => {
+                return bookings[date] && bookings[date][time];
+            };
+
+            const handleSlotClick = (time) => {
+                const bookingData = isBooked(selectedDate, time);
+
+                if (bookingData) {
+                    if (isAdmin) {
+                        alert(`تفاصيل الحجز:\nالاسم: ${bookingData.name}\nالهاتف: ${bookingData.phone}`);
+                    }
+                } else {
+                    setSelectedTime(time);
+                    setShowModal(true);
+                }
+            };
+
+            const handleAdminLogin = () => {
+                if (isAdmin) {
+                    setIsAdmin(false);
+                    return;
+                }
+                const password = prompt("الرجاء إدخال كلمة مرور المسؤول:");
+                if (password === "admin123") {
+                    setIsAdmin(true);
+                    alert("تم تفعيل وضع المسؤول.");
+                } else if (password !== null) {
+                    alert("كلمة المرور غير صحيحة.");
+                }
+            };
+
+            // --- إدارة الأخبار ---
+            const handleAddNews = async (e) => {
+                e.preventDefault();
+                if (!newNewsText.trim()) return;
+
+                try {
+                    if (isOnlineMode && db) {
+                        await addDoc(collection(db, "news"), {
+                            text: newNewsText,
+                            createdAt: new Date()
+                        });
+                    } else {
+                        const updatedNews = [...newsItems, { id: Date.now(), text: newNewsText }];
+                        setNewsItems(updatedNews);
+                        localStorage.setItem('aldhahirNews', JSON.stringify(updatedNews));
+                    }
+                    setNewNewsText('');
+                } catch (error) {
+                    console.error("Error adding news:", error);
+                    alert("حدث خطأ أثناء إضافة الخبر.");
+                }
+            };
+
+            const handleDeleteNews = async (id) => {
+                if (!confirm("هل أنت متأكد من حذف هذا الخبر؟")) return;
+                try {
+                    if (isOnlineMode && db) {
+                        await deleteDoc(doc(db, "news", id));
+                    } else {
+                        const updatedNews = newsItems.filter(item => item.id !== id);
+                        setNewsItems(updatedNews);
+                        localStorage.setItem('aldhahirNews', JSON.stringify(updatedNews));
+                    }
+                } catch (error) {
+                    console.error("Error deleting news:", error);
+                    alert("حدث خطأ أثناء حذف الخبر.");
+                }
+            };
+
+            // --- التصدير والحذف ---
+            const handleExportExcel = () => {
+                if (fullBookingsList.length === 0) {
+                    alert("لا توجد حجوزات لتصديرها.");
+                    return;
+                }
+                let csvContent = "\uFEFF"; 
+                csvContent += "التاريخ,الوقت,اسم الحاجز,رقم الهاتف,تاريخ الإنشاء\n"; 
+                fullBookingsList.forEach((row) => {
+                    const name = row.name ? row.name.replace(/,/g, " ") : "-";
+                    const phone = row.phone ? `"${row.phone}"` : "-";
+                    const created = row.createdAt && row.createdAt.seconds ? new Date(row.createdAt.seconds * 1000).toLocaleDateString('ar-EG') : "-";
+                    csvContent += `${row.date},${row.time},${name},${phone},${created}\n`;
+                });
+                const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+                const url = URL.createObjectURL(blob);
+                const link = document.createElement("a");
+                link.setAttribute("href", url);
+                link.setAttribute("download", `سجل_حجوزات_الملعب_${new Date().toISOString().split('T')[0]}.csv`);
+                document.body.appendChild(link);
+                link.click();
+                document.body.removeChild(link);
+            };
+
+            const handlePrintPDF = () => {
+                if (fullBookingsList.length === 0) {
+                    alert("لا توجد حجوزات للطباعة.");
+                    return;
+                }
+                const printWindow = window.open('', '_blank');
+                const currentDate = new Date().toLocaleDateString('ar-EG');
+                
+                printWindow.document.write(`
+                    <html dir="rtl" lang="ar">
+                    <head>
+                        <title>تقرير الحجوزات - ${currentDate}</title>
+                        <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;700&display=swap" rel="stylesheet">
+                        <style>
+                            body { font-family: 'Cairo', sans-serif; padding: 20px; }
+                            h1 { text-align: center; color: #166534; margin-bottom: 10px; }
+                            table { width: 100%; border-collapse: collapse; margin-top: 20px; font-size: 14px; }
+                            th, td { border: 1px solid #ddd; padding: 10px; text-align: right; }
+                            th { background-color: #f0fdf4; color: #166534; }
+                            tr:nth-child(even) { background-color: #f9f9f9; }
+                        </style>
+                    </head>
+                    <body>
+                        <h1>سجل حجوزات ملعب فريق الظاهر</h1>
+                        <p style="text-align:center">تاريخ التقرير: ${currentDate}</p>
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>التاريخ</th><th>الوقت</th><th>الاسم</th><th>الهاتف</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                ${fullBookingsList.map(row => `
+                                    <tr>
+                                        <td>${row.date}</td><td>${row.time}</td><td>${row.name}</td><td dir="ltr">${row.phone}</td>
+                                    </tr>
+                                `).join('')}
+                            </tbody>
+                        </table>
+                        <script>window.onload = function() { setTimeout(() => window.print(), 500); }<\/script>
+                    </body>
+                    </html>
+                `);
+                printWindow.document.close();
+            };
+
+            const handleDeleteAllBookings = async () => {
+                if (!isAdmin) return;
+                const confirmDelete = confirm("⚠️ تحذير هام:\nهل أنت متأكد تماماً من رغبتك في حذف جميع الحجوزات؟");
+                
+                if (confirmDelete) {
+                    const passwordCheck = prompt("للتأكيد النهائي، يرجى إدخال كلمة مرور المسؤول:");
+                    if (passwordCheck === "admin123") {
+                        setLoading(true);
+                        try {
+                            if (isOnlineMode && db) {
+                                const querySnapshot = await getDocs(collection(db, "bookings"));
+                                const deletePromises = querySnapshot.docs.map((doc) => deleteDoc(doc.ref));
+                                await Promise.all(deletePromises);
+                            } else {
+                                localStorage.removeItem('aldhahirFieldBookings');
+                                setBookings({});
+                                setFullBookingsList([]);
+                            }
+                            alert("تم الحذف بنجاح.");
+                        } catch (error) {
+                            console.error("خطأ:", error);
+                            alert("حدث خطأ.");
+                        } finally {
+                            setLoading(false);
+                        }
+                    } else {
+                        alert("كلمة المرور خاطئة.");
+                    }
+                }
+            };
+
+            const confirmBooking = async (e) => {
+                e.preventDefault();
+                if (!customerName || !customerPhone) return;
+                setLoading(true);
+
+                if (isBooked(selectedDate, selectedTime)) {
+                    alert("عذراً، هذا الموعد محجوز مسبقاً.");
+                    setLoading(false);
+                    setShowModal(false);
+                    return;
+                }
+
+                try {
+                    if (isOnlineMode && db) {
+                        await addDoc(collection(db, "bookings"), {
+                            date: selectedDate,
+                            time: selectedTime,
+                            name: customerName,
+                            phone: customerPhone,
+                            createdAt: new Date()
+                        });
+                    } else {
+                         alert("يجب أن تكون متصلاً بقاعدة البيانات للحجز.");
+                    }
+                    setShowModal(false);
+                    setShowSuccess(true);
+                    setCustomerName('');
+                    setCustomerPhone('');
+                    setSelectedTime(null);
+                    setTimeout(() => setShowSuccess(false), 4000);
+                } catch (error) {
+                    console.error("Error saving:", error);
+                    alert("حدث خطأ أثناء الحفظ.");
+                } finally {
+                    setLoading(false);
+                }
+            };
+
+            return (
+                <div className="min-h-screen flex flex-col">
+                
+                {/* Header */}
+                <header className="bg-green-800 text-white shadow-lg sticky top-0 z-40">
+                    <div className="container mx-auto px-4 py-3 flex justify-between items-center">
+                        <div className="flex items-center gap-3">
+                            {/* عرض الشعار من الرابط المباشر لـ Google Drive */}
+                            <div className="bg-white p-1 rounded-full border-2 border-yellow-400 w-16 h-16 md:w-20 md:h-20 flex-shrink-0 overflow-hidden shadow-md transform hover:scale-105 transition">
+                                <img 
+                                    src="https://drive.google.com/uc?export=view&id=1Mli7jX7dU7VgP4uYW0WaLgsG7F5oBkjR" 
+                                    alt="شعار فريق الظاهر" 
+                                    className="w-full h-full object-cover"
+                                    referrerPolicy="no-referrer"
+                                    onError={(e) => {
+                                        e.target.onerror = null; 
+                                        e.target.style.display = 'none';
+                                        e.target.parentNode.innerHTML = '<svg class="w-full h-full text-green-800 p-2" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg>';
+                                    }}
+                                />
+                            </div>
+                            <div>
+                                <h1 className="text-xl md:text-2xl font-bold drop-shadow-sm">فريق الظاهر الرياضي</h1>
+                                <p className="text-sm text-green-200 font-medium">ولاية سمائل - وادي بني رواحة</p>
+                            </div>
+                        </div>
+                        <div className="flex items-center gap-2 text-xs bg-green-900/50 px-3 py-1 rounded-full">
+                            {isOnlineMode ? (
+                                <><Database className="w-3 h-3 text-green-400" /> <span className="text-green-100 hidden md:inline">متصل</span></>
+                            ) : (
+                                <><WifiOff className="w-3 h-3 text-yellow-400" /> <span className="text-yellow-100 hidden md:inline">غير متصل</span></>
+                            )}
+                        </div>
+                    </div>
+                </header>
+
+                {/* شريط الأخبار المتحرك */}
+                <div className="bg-gradient-to-r from-yellow-400 to-yellow-500 text-green-900 py-2 border-b-4 border-green-700 relative z-30 shadow-md overflow-hidden">
+                    <div className="container mx-auto flex items-center">
+                        <div className="bg-yellow-600 text-white px-4 py-1 font-bold z-10 flex items-center gap-2 shadow-md rounded-l-lg">
+                            <Megaphone className="w-4 h-4 animate-pulse" />
+                            <span className="text-xs md:text-sm whitespace-nowrap">أخبار الفريق</span>
+                        </div>
+                        <div className="flex-1 news-ticker-container mx-4">
+                            <div className="news-ticker-content">
+                                {newsItems.length > 0 ? (
+                                    newsItems.map((item, index) => (
+                                        <span key={index} className="mx-8 text-sm font-bold">
+                                            ✦ {item.text}
+                                        </span>
+                                    ))
+                                ) : (
+                                    <span className="mx-8 text-sm font-bold">مرحباً بكم في موقع حجز ملعب فريق الظاهر الرياضي..</span>
+                                )}
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                {/* Hero */}
+                <div className="relative bg-green-900 h-64 md:h-80 flex items-center justify-center overflow-hidden">
+                    <div className="absolute inset-0 opacity-50 bg-[url('https://images.unsplash.com/photo-1524010235651-536606f305c0?ixlib=rb-1.2.1&auto=format&fit=crop&w=1950&q=80')] bg-cover bg-center"></div>
+                    <div className="absolute inset-0 bg-gradient-to-t from-green-900 to-transparent opacity-90"></div>
+                    <div className="relative z-10 text-center px-4 max-w-4xl mx-auto">
+                        <h2 className="text-3xl md:text-5xl font-bold text-white mb-6 shadow-sm leading-tight">
+                            ملعب فريق الظاهر الرياضي
+                        </h2>
+                        <a href="#booking" className="inline-block bg-yellow-500 text-green-900 hover:bg-yellow-400 px-8 py-4 rounded-lg font-bold transition transform hover:scale-105 shadow-lg border-b-4 border-yellow-600 active:border-0 active:mt-1">
+                            احجز موعد مباراتك الآن
+                        </a>
+                    </div>
+                </div>
+
+                <main className="container mx-auto px-4 py-8 space-y-12 flex-grow">
+                    
+                    {/* قسم الحجز */}
+                    <section id="booking" className="scroll-mt-32">
+                        <div className="flex items-center justify-between mb-6 border-r-4 border-green-600 pr-4">
+                            <div className="flex items-center gap-3">
+                                <h3 className="text-2xl font-bold text-gray-800">جدول الحجوزات</h3>
+                                {loading && <Loader2 className="animate-spin text-green-600" />}
+                            </div>
+                            {isAdmin && (
+                                <span className="bg-red-100 text-red-600 text-xs font-bold px-3 py-1 rounded-full animate-pulse">
+                                    Admin
+                                </span>
+                            )}
+                        </div>
+                        
+                        <div className="bg-white rounded-2xl shadow-xl overflow-hidden border border-gray-100">
+                            <div className="p-6 md:p-8">
+                                <div className="mb-8 bg-gray-50 p-4 rounded-xl border border-gray-200">
+                                    <label className="block text-gray-700 font-bold mb-3 flex items-center gap-2">
+                                        <Calendar className="w-5 h-5 text-green-600" />
+                                        اختر تاريخ الحجز:
+                                    </label>
+                                    <input 
+                                        type="date" 
+                                        value={selectedDate}
+                                        min={new Date().toISOString().split('T')[0]}
+                                        onChange={handleDateChange}
+                                        className="w-full md:w-1/3 p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-green-500 focus:border-green-500 outline-none transition bg-white text-lg"
+                                    />
+                                </div>
+
+                                <div>
+                                    <div className="flex justify-between items-center mb-6">
+                                        <span className="text-gray-700 font-semibold">الساعات المتاحة:</span>
+                                        <div className="flex gap-4 text-xs md:text-sm">
+                                            <div className="flex items-center gap-1.5"><span className="w-3 h-3 rounded-full bg-white border-2 border-green-500"></span> متاح</div>
+                                            <div className="flex items-center gap-1.5"><span className="w-3 h-3 rounded-full bg-red-500 border-2 border-red-600"></span> محجوز</div>
+                                        </div>
+                                    </div>
+
+                                    {loading ? (
+                                        <div className="text-center py-10 text-gray-500">جاري تحميل الحجوزات...</div>
+                                    ) : (
+                                        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4">
+                                            {timeSlots.map((time, index) => {
+                                                const booked = isBooked(selectedDate, time);
+                                                return (
+                                                    <button
+                                                        key={index}
+                                                        disabled={booked && !isAdmin}
+                                                        onClick={() => handleSlotClick(time)}
+                                                        className={`
+                                                            relative py-4 px-2 rounded-xl border flex flex-col items-center justify-center gap-2 transition-all duration-200
+                                                            ${booked 
+                                                                ? (isAdmin 
+                                                                    ? 'bg-red-50 border-red-300 text-red-600 cursor-pointer hover:bg-red-100'
+                                                                    : 'bg-gray-100 border-gray-200 text-gray-400 cursor-not-allowed opacity-70'
+                                                                )
+                                                                : 'bg-white border-green-200 text-green-800 hover:bg-green-50 hover:border-green-500 hover:shadow-md cursor-pointer hover:-translate-y-1'
+                                                            }
+                                                        `}
+                                                    >
+                                                        <Clock className={`w-5 h-5 ${booked ? 'text-red-400' : 'text-green-600'}`} />
+                                                        <span className="font-bold text-lg">{time}</span>
+                                                        <span className={`text-xs px-2 py-0.5 rounded-full ${booked ? 'bg-red-100 text-red-500' : 'bg-green-100 text-green-600'}`}>
+                                                            {booked ? (isAdmin ? 'عرض التفاصيل' : 'محجوز') : 'متاح'}
+                                                        </span>
+                                                    </button>
+                                                );
+                                            })}
+                                        </div>
+                                    )}
+                                </div>
+                            </div>
+                        </div>
+                    </section>
+
+                    {/* قسم الإدارة (يظهر فقط للمسؤول) */}
+                    {isAdmin && (
+                        <div className="space-y-6 animate-fade-in">
+                            {/* لوحة التحكم بالبيانات */}
+                            <section className="bg-white p-6 rounded-2xl shadow-lg border-2 border-red-100">
+                                <div className="flex flex-col md:flex-row justify-between items-center gap-4">
+                                    <div>
+                                        <h3 className="text-lg font-bold flex items-center gap-2 text-gray-700">
+                                            <FileSpreadsheet className="w-5 h-5 text-red-600" />
+                                            إدارة الحجوزات
+                                        </h3>
+                                    </div>
+                                    <div className="flex flex-wrap gap-3">
+                                        <button onClick={handlePrintPDF} className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg font-bold shadow text-sm">
+                                            <FileText className="w-4 h-4" /> تصدير PDF
+                                        </button>
+                                        <button onClick={handleExportExcel} className="flex items-center gap-2 bg-green-700 hover:bg-green-800 text-white px-4 py-2 rounded-lg font-bold shadow text-sm">
+                                            <Download className="w-4 h-4" /> تصدير Excel
+                                        </button>
+                                        <button onClick={handleDeleteAllBookings} className="flex items-center gap-2 bg-red-600 hover:bg-red-700 text-white px-4 py-2 rounded-lg font-bold shadow text-sm">
+                                            <Trash2 className="w-4 h-4" /> حذف الكل
+                                        </button>
+                                    </div>
+                                </div>
+                            </section>
+
+                            {/* لوحة التحكم بالأخبار */}
+                            <section className="bg-white p-6 rounded-2xl shadow-lg border-2 border-yellow-100">
+                                <h3 className="text-lg font-bold flex items-center gap-2 text-gray-700 mb-4">
+                                    <Megaphone className="w-5 h-5 text-yellow-600" />
+                                    إدارة شريط الأخبار
+                                </h3>
+                                
+                                {/* إضافة خبر */}
+                                <form onSubmit={handleAddNews} className="flex gap-2 mb-4">
+                                    <input 
+                                        type="text" 
+                                        value={newNewsText}
+                                        onChange={(e) => setNewNewsText(e.target.value)}
+                                        placeholder="أكتب نص الخبر الجديد هنا..."
+                                        className="flex-1 p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-yellow-500 outline-none"
+                                    />
+                                    <button type="submit" className="bg-yellow-500 hover:bg-yellow-600 text-white px-4 py-2 rounded-lg font-bold shadow flex items-center gap-2">
+                                        <Plus className="w-5 h-5" /> إضافة
+                                    </button>
+                                </form>
+
+                                {/* قائمة الأخبار الحالية */}
+                                <div className="bg-gray-50 rounded-lg p-4 max-h-40 overflow-y-auto">
+                                    {newsItems.length === 0 && <p className="text-gray-400 text-center text-sm">لا توجد أخبار حالياً</p>}
+                                    {newsItems.map((item) => (
+                                        <div key={item.id} className="flex justify-between items-center bg-white p-2 mb-2 rounded border border-gray-200 shadow-sm">
+                                            <span className="text-sm">{item.text}</span>
+                                            <button onClick={() => handleDeleteNews(item.id)} className="text-red-500 hover:bg-red-50 p-1 rounded">
+                                                <X className="w-4 h-4" />
+                                            </button>
+                                        </div>
+                                    ))}
+                                </div>
+                            </section>
+                        </div>
+                    )}
+                    
+                    {/* المرافق */}
+                    <section id="services" className="grid md:grid-cols-3 gap-8">
+                        <div className="bg-white p-8 rounded-2xl shadow-sm border border-gray-100 text-center">
+                            <div className="w-14 h-14 bg-green-100 rounded-2xl flex items-center justify-center mx-auto mb-6 text-green-600">
+                                <Star className="w-7 h-7" />
+                            </div>
+                            <h4 className="font-bold text-xl mb-3">عشب طبيعي</h4>
+                        </div>
+                        <div className="bg-white p-8 rounded-2xl shadow-sm border border-gray-100 text-center">
+                            <div className="w-14 h-14 bg-blue-100 rounded-2xl flex items-center justify-center mx-auto mb-6 text-blue-600">
+                                <MapPin className="w-7 h-7" />
+                            </div>
+                            <h4 className="font-bold text-xl mb-3">موقع متميز</h4>
+                        </div>
+                        <div className="bg-white p-8 rounded-2xl shadow-sm border border-gray-100 text-center">
+                            <div className="w-14 h-14 bg-orange-100 rounded-2xl flex items-center justify-center mx-auto mb-6 text-orange-600">
+                                <User className="w-7 h-7" />
+                            </div>
+                            <h4 className="font-bold text-xl mb-3">خدمات متكاملة</h4>
+                        </div>
+                    </section>
+
+                </main>
+
+                <footer className="bg-gray-900 text-gray-300 py-8 mt-0 border-t-4 border-yellow-500">
+                    <div className="container mx-auto px-4 flex flex-col md:flex-row justify-between items-center gap-4">
+                        <div className="text-center md:text-right">
+                            <p className="text-sm">© {new Date().getFullYear()} جميع الحقوق محفوظة لفريق الظاهر الرياضي.</p>
+                            <p className="text-xs text-gray-500 mt-1">تصميم الموقع: عبدالله بن خلف الرواحي</p>
+                        </div>
+                        
+                        <button 
+                            onClick={handleAdminLogin} 
+                            className="flex items-center gap-2 text-xs text-gray-500 hover:text-white transition bg-gray-800 px-3 py-2 rounded-full"
+                            title="دخول المسؤول"
+                        >
+                            {isAdmin ? <Unlock className="w-3 h-3" /> : <Lock className="w-3 h-3" />}
+                            {isAdmin ? "تسجيل خروج" : "دخول المسؤول"}
+                        </button>
+                    </div>
+                </footer>
+
+                {showModal && (
+                    <div className="fixed inset-0 bg-gray-900/70 z-50 flex items-center justify-center p-4 backdrop-blur-sm">
+                        <div className="bg-white rounded-2xl w-full max-w-md shadow-2xl overflow-hidden">
+                            <div className="bg-green-700 p-4 flex justify-between items-center text-white">
+                                <h3 className="text-lg font-bold flex items-center gap-2">تأكيد الحجز</h3>
+                                <button onClick={() => setShowModal(false)} className="text-green-200 hover:text-white"><XCircle className="w-6 h-6" /></button>
+                            </div>
+                            <div className="p-6">
+                                <div className="bg-green-50 p-4 rounded-xl mb-6 border border-green-100">
+                                    <div className="flex justify-between mb-2"><span>التاريخ:</span><span className="font-bold">{selectedDate}</span></div>
+                                    <div className="flex justify-between"><span>الوقت:</span><span className="font-bold">{selectedTime}</span></div>
+                                </div>
+                                <form onSubmit={confirmBooking} className="space-y-4">
+                                    <div>
+                                        <label className="block text-sm font-bold mb-1">الاسم</label>
+                                        <input type="text" required value={customerName} onChange={(e) => setCustomerName(e.target.value)} className="w-full p-3 border rounded-lg" placeholder="الاسم الثلاثي" />
+                                    </div>
+                                    <div>
+                                        <label className="block text-sm font-bold mb-1">الهاتف</label>
+                                        <input type="tel" required value={customerPhone} onChange={(e) => setCustomerPhone(e.target.value)} className="w-full p-3 border rounded-lg dir-ltr text-right" placeholder="9XXXXXXX" />
+                                    </div>
+                                    <button type="submit" disabled={loading} className="w-full bg-green-700 text-white font-bold py-3 rounded-lg flex justify-center items-center gap-2">
+                                        {loading ? "جاري الحجز..." : "تأكيد الحجز"}
+                                    </button>
+                                </form>
+                            </div>
+                        </div>
+                    </div>
+                )}
+
+                {showSuccess && (
+                    <div className="fixed top-24 left-1/2 transform -translate-x-1/2 bg-gray-800 text-white px-8 py-4 rounded-full shadow-2xl flex items-center gap-3 z-50 animate-bounce border border-green-500">
+                        <CheckCircle className="w-5 h-5 text-green-400" />
+                        <p className="font-bold text-sm">تم الحجز بنجاح!</p>
+                    </div>
+                )}
+
+                </div>
+            );
+        };
+
+        const root = createRoot(document.getElementById('root'));
+        root.render(<BookingApp />);
+    </script>
+</body>
+</html>
