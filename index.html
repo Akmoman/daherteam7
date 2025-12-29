@@ -40,11 +40,10 @@
     <script type="text/babel" data-type="module">
         import React, { useState, useEffect, useMemo } from 'https://esm.sh/react@18.2.0?dev';
         import { createRoot } from 'https://esm.sh/react-dom@18.2.0/client?dev';
-        import { Calendar, Clock, MapPin, Phone, User, CheckCircle, XCircle, Info, Trophy, Star, Loader2, WifiOff, Database, Download, FileSpreadsheet, Lock, Unlock, LogOut, Trash2, FileText, Megaphone, Plus, X, Users, CreditCard, List, Key, Gift, Award, Zap, Power, PowerOff, CalendarX } from 'https://esm.sh/lucide-react@0.292.0?dev&deps=react@18.2.0';
+        import { Calendar, Clock, MapPin, Phone, User, CheckCircle, XCircle, Info, Trophy, Star, Loader2, WifiOff, Database, Download, FileSpreadsheet, Lock, Unlock, LogOut, Trash2, FileText, Megaphone, Plus, X, Users, CreditCard, List, Key, Gift, Award, Zap, Power, PowerOff, CalendarX, AlertTriangle, Droplets, Package, Sun, Moon, Minus } from 'https://esm.sh/lucide-react@0.292.0?dev&deps=react@18.2.0';
         
         import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
         import { getAnalytics } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-analytics.js";
-        // إضافة setDoc للاستيراد
         import { getFirestore, collection, addDoc, query, onSnapshot, orderBy, getDocs, deleteDoc, doc, where, setDoc } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js";
 
         // ---------------------------------------------------------
@@ -60,6 +59,22 @@
             measurementId: "G-MC7EQL2GKQ"
         };
         // ---------------------------------------------------------
+
+        // إعدادات الأسعار
+        const PRICES = {
+            standard: 10,
+            wadi: 10,
+            water: 1
+        };
+
+        // خريطة تحويل الوقت إلى رقم (ساعة 24) لتسهيل حساب الفترات
+        const timeToHour = {
+            '6:00 صباحاً': 6, '7:00 صباحاً': 7, '8:00 صباحاً': 8, '9:00 صباحاً': 9,
+            '4:00 مساءً': 16, '5:00 مساءً': 17, '6:00 مساءً': 18, '7:00 مساءً': 19,
+            '8:00 مساءً': 20, '9:00 مساءً': 21, '10:00 مساءً': 22, '11:00 مساءً': 23, '12:00 صباحاً': 24
+        };
+        // خريطة عكسية
+        const hourToTime = Object.fromEntries(Object.entries(timeToHour).map(([k, v]) => [v, k]));
 
         // تهيئة التطبيق
         let db = null;
@@ -77,23 +92,22 @@
         }
 
         const BookingApp = () => {
-            // State
             const [selectedDate, setSelectedDate] = useState(new Date().toISOString().split('T')[0]);
             const [selectedTime, setSelectedTime] = useState(null);
-            
-            // بيانات الحجز (مؤقتة للإدخال)
             const [inputPhone, setInputPhone] = useState('');
             const [inputPassword, setInputPassword] = useState(''); 
             const [verifiedMember, setVerifiedMember] = useState(null); 
             
-            // بيانات إدارة حجوزات العضو
+            const [bookingDuration, setBookingDuration] = useState(1); 
+            const [waterQuantity, setWaterQuantity] = useState(0);
+            const [bookingType, setBookingType] = useState('standard'); 
+
             const [showMyBookingsModal, setShowMyBookingsModal] = useState(false);
             const [myBookingsPhone, setMyBookingsPhone] = useState('');
             const [myBookingsList, setMyBookingsList] = useState([]);
             const [myBookingsLoading, setMyBookingsLoading] = useState(false);
             const [isMemberVerifiedForList, setIsMemberVerifiedForList] = useState(false);
 
-            // بيانات الأعضاء الجدد (للأدمن)
             const [newMemberName, setNewMemberName] = useState('');
             const [newMemberPhone, setNewMemberPhone] = useState('');
             const [newMemberCivilId, setNewMemberCivilId] = useState('');
@@ -101,65 +115,87 @@
 
             const [showModal, setShowModal] = useState(false);
             const [showSuccess, setShowSuccess] = useState(false);
-            const [isFreeBookingSuccess, setIsFreeBookingSuccess] = useState(false); // حالة نجاح الحجز المجاني
+            const [isFreeBookingSuccess, setIsFreeBookingSuccess] = useState(false);
             const [loading, setLoading] = useState(true);
             const [bookingStep, setBookingStep] = useState('verify'); 
             
-            // حالة النظام (جديد)
             const [isSystemLocked, setIsSystemLocked] = useState(false);
-
-            // Admin
+            const [permissionError, setPermissionError] = useState(false);
             const [isAdmin, setIsAdmin] = useState(false);
 
-            // Data
             const [bookings, setBookings] = useState({});
             const [fullBookingsList, setFullBookingsList] = useState([]);
             const [newsItems, setNewsItems] = useState([]); 
             const [newNewsText, setNewNewsText] = useState('');
             const [membersList, setMembersList] = useState([]); 
 
-            // تحميل البيانات
             useEffect(() => {
                 if (isOnlineMode && db) {
-                    // 1. الحجوزات
+                    const handleSnapshotError = (err) => {
+                        console.error("Firebase Snapshot Error:", err);
+                        if (err.code === 'permission-denied') {
+                            setPermissionError(true);
+                            alert("عاجل للمسؤول: انتهت صلاحية قواعد الأمان.");
+                        }
+                        setLoading(false);
+                    };
+
                     const qBookings = query(collection(db, "bookings"), orderBy("date", "desc"));
                     const unsubBookings = onSnapshot(qBookings, (snapshot) => {
                         const bookingsData = {};
                         const fullList = [];
+                        
                         snapshot.forEach((doc) => {
                             const data = doc.data();
                             const bookingWithId = { id: doc.id, ...data };
+                            
                             if (!bookingsData[data.date]) bookingsData[data.date] = {};
-                            bookingsData[data.date][data.time] = bookingWithId;
+                            
+                            // منطق توسيع الحجوزات لتشمل كل الساعات المحجوزة
+                            const startHour = timeToHour[data.time];
+                            const duration = data.duration || 1;
+                            
+                            if (startHour) {
+                                for (let i = 0; i < duration; i++) {
+                                    const currentHour = startHour + i;
+                                    const timeLabel = hourToTime[currentHour];
+                                    if (timeLabel) {
+                                        // إذا كان الحجز الأساسي أو ساعة إضافية
+                                        // نضع علامة الحجز على كل الساعات
+                                        bookingsData[data.date][timeLabel] = {
+                                            ...bookingWithId,
+                                            isSecondary: i > 0 // علامة لتمييز الساعات الإضافية
+                                        };
+                                    }
+                                }
+                            }
+                            
+                            // إضافة الحجز الأصلي للقائمة الكاملة (لتجنب التكرار في التقارير)
                             fullList.push(bookingWithId);
                         });
+                        
                         setBookings(bookingsData);
                         setFullBookingsList(fullList);
                         setLoading(false);
-                    });
+                        setPermissionError(false);
+                    }, handleSnapshotError);
 
-                    // 2. الأخبار
                     const qNews = query(collection(db, "news"), orderBy("createdAt", "desc"));
                     const unsubNews = onSnapshot(qNews, (snapshot) => {
                         setNewsItems(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })));
-                    });
+                    }, handleSnapshotError);
 
-                    // 3. الأعضاء
                     const qMembers = query(collection(db, "members"), orderBy("name"));
                     const unsubMembers = onSnapshot(qMembers, (snapshot) => {
                         setMembersList(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })));
-                    });
+                    }, handleSnapshotError);
 
-                    // 4. إعدادات النظام (القفل)
                     const unsubSettings = onSnapshot(doc(db, "settings", "config"), (doc) => {
-                        if (doc.exists()) {
-                            setIsSystemLocked(doc.data().isLocked || false);
-                        }
-                    });
+                        if (doc.exists()) setIsSystemLocked(doc.data().isLocked || false);
+                    }, (err) => console.log("Settings not found"));
 
                     return () => { unsubBookings(); unsubNews(); unsubMembers(); unsubSettings(); };
                 } else {
-                    // Local Storage Fallback
                     const savedBookings = localStorage.getItem('aldhahirFieldBookings');
                     if (savedBookings) {
                         const parsed = JSON.parse(savedBookings);
@@ -178,85 +214,86 @@
                         setBookings(formatted);
                         setFullBookingsList(list);
                     }
-
-                    const savedNews = localStorage.getItem('aldhahirNews');
-                    if (savedNews) {
-                        setNewsItems(JSON.parse(savedNews));
-                    } else {
-                        setNewsItems([{ id: 1, text: 'اهلا وسهلا بكم في نظام حجز ملعب فريق الظاهر الرياضي المعشب للحجز نرجو طلب العضوية الدائمة مجانا' }]);
-                    }
-                    
+                    setNewsItems([{ id: 1, text: 'اهلا وسهلا بكم في نظام حجز ملعب فريق الظاهر الرياضي المعشب للحجز نرجو طلب العضوية الدائمة مجانا' }]);
                     setLoading(false);
                 }
             }, []);
 
-            // حساب إحصائيات الأعضاء ونقاط الولاء
             const memberStats = useMemo(() => {
                 const counts = {};
                 fullBookingsList.forEach(b => {
                     const phone = b.phone;
                     if(phone) counts[phone] = (counts[phone] || 0) + 1;
                 });
-                
                 return membersList.map(m => {
                     const total = counts[m.phone] || 0;
-                    return {
-                        ...m,
-                        totalBookings: total,
-                        cycleCount: total % 5 
-                    };
+                    return { ...m, totalBookings: total };
                 }).sort((a, b) => b.totalBookings - a.totalBookings);
             }, [fullBookingsList, membersList]);
 
-            const timeSlots = [
-                '4:00 مساءً', '5:00 مساءً', '6:00 مساءً', '7:00 مساءً', 
-                '8:00 مساءً', '9:00 مساءً', '10:00 مساءً', '11:00 مساءً', '12:00 صباحاً'
+            const calculateTotalPrice = () => {
+                let rate = PRICES.standard;
+                if (bookingType === 'wadi') rate = PRICES.wadi; 
+
+                let playPrice = 0;
+                if (bookingDuration === 1) playPrice = rate;
+                else if (bookingDuration === 2) playPrice = rate * 2;
+                else if (bookingDuration >= 3) {
+                    playPrice = (rate * 2) + (rate * 0.5) + ((bookingDuration - 3) * rate);
+                }
+
+                const waterPrice = waterQuantity * PRICES.water;
+                return playPrice + waterPrice;
+            };
+
+            const periods = [
+                { 
+                    label: 'الفترة الصباحية', 
+                    icon: Sun, 
+                    slots: ['6:00 صباحاً', '7:00 صباحاً', '8:00 صباحاً', '9:00 صباحاً'] 
+                },
+                { 
+                    label: 'الفترة المسائية', 
+                    icon: Moon, 
+                    slots: ['4:00 مساءً', '5:00 مساءً', '6:00 مساءً', '7:00 مساءً'] 
+                }
             ];
 
             const handleSlotClick = (time) => {
                 if (isSystemLocked && !isAdmin) {
-                    alert("نعتذر، النظام مغلق حالياً للصيانة أو التحديث. يرجى المحاولة لاحقاً.");
+                    alert("نعتذر، النظام مغلق حالياً للصيانة أو التحديث.");
+                    return;
+                }
+                if (permissionError) {
+                    alert("يوجد خلل فني في الاتصال.");
                     return;
                 }
 
                 const bookingData = bookings[selectedDate] && bookings[selectedDate][time];
                 if (bookingData) {
-                    if (isAdmin) alert(`تفاصيل الحجز:\nالاسم: ${bookingData.name}\nالهاتف: ${bookingData.phone}`);
+                    if (isAdmin) alert(`تفاصيل الحجز:\nالاسم: ${bookingData.name}\nالهاتف: ${bookingData.phone}\nالسعر: ${bookingData.totalPrice || '-'} ريال\nالمدة: ${bookingData.duration || 1} ساعة`);
                 } else {
                     setSelectedTime(time);
                     setBookingStep('verify');
                     setInputPhone('');
                     setInputPassword('');
                     setVerifiedMember(null);
+                    setBookingDuration(1);
+                    setWaterQuantity(0);
+                    setBookingType('standard');
                     setShowModal(true);
                 }
             };
 
-            // --- دوال إضافية للإدارة (جديد) ---
             const toggleSystemLock = async () => {
                 if (!isAdmin) return;
-                try {
-                    if (isOnlineMode && db) {
-                        await setDoc(doc(db, "settings", "config"), { isLocked: !isSystemLocked }, { merge: true });
-                    }
-                } catch (e) {
-                    console.error("Error toggling lock:", e);
-                    alert("حدث خطأ أثناء تغيير حالة النظام.");
-                }
+                try { if (isOnlineMode && db) await setDoc(doc(db, "settings", "config"), { isLocked: !isSystemLocked }, { merge: true }); } 
+                catch (e) { alert("حدث خطأ."); }
             };
 
             const handleDeletePastBookings = async () => {
                 if (!isAdmin) return;
-                
-                const confirmDelete = confirm("هل أنت متأكد من حذف جميع الحجوزات السابقة (المنتهية)؟\nسيتم حذف سجلات الأيام الماضية فقط.");
-                if (!confirmDelete) return;
-
-                const passwordCheck = prompt("للتأكيد، أدخل كلمة المرور:");
-                if (passwordCheck !== "admin123") {
-                    alert("كلمة المرور خاطئة");
-                    return;
-                }
-
+                if (!confirm("حذف الحجوزات السابقة؟") || prompt("كلمة المرور:") !== "admin123") return;
                 setLoading(true);
                 try {
                     if (isOnlineMode && db) {
@@ -265,49 +302,28 @@
                         const snapshot = await getDocs(q);
                         const deletePromises = snapshot.docs.map(d => deleteDoc(d.ref));
                         await Promise.all(deletePromises);
-                        alert(`تم حذف ${deletePromises.length} حجز سابق بنجاح.`);
+                        alert(`تم حذف ${deletePromises.length} حجز سابق.`);
                     }
-                } catch (e) {
-                    console.error("Error deleting past bookings:", e);
-                    alert("حدث خطأ أثناء الحذف.");
-                } finally {
-                    setLoading(false);
-                }
+                } catch (e) { alert("خطأ."); } finally { setLoading(false); }
             };
 
             const handleAdminDeleteBooking = async (id) => {
-                if (!confirm("هل أنت متأكد من حذف هذا الحجز نهائياً؟")) return;
-                try {
-                    if (isOnlineMode && db) {
-                        await deleteDoc(doc(db, "bookings", id));
-                        // alert("تم حذف الحجز."); // يمكن إزالة التنبيه لسرعة العمل
-                    }
-                } catch (error) {
-                    console.error("Error deleting booking:", error);
-                    alert("حدث خطأ.");
-                }
+                if (confirm("حذف هذا الحجز؟") && isOnlineMode && db) await deleteDoc(doc(db, "bookings", id));
             };
 
-            // --- إدارة حجوزات العضو ---
             const handleCheckMyBookings = async (e) => {
                 e.preventDefault();
                 setMyBookingsLoading(true);
                 if (isOnlineMode && db) {
                     const q = query(collection(db, "bookings"), where("phone", "==", myBookingsPhone));
                     const querySnapshot = await getDocs(q);
-                    
                     const list = [];
                     const today = new Date().toISOString().split('T')[0];
-
                     querySnapshot.forEach((doc) => {
                         const data = doc.data();
-                        if (data.date >= today) {
-                            list.push({ id: doc.id, ...data });
-                        }
+                        if (data.date >= today) list.push({ id: doc.id, ...data });
                     });
-                    
                     list.sort((a, b) => (a.date > b.date) ? 1 : -1);
-
                     setMyBookingsList(list);
                     setIsMemberVerifiedForList(true);
                 }
@@ -315,77 +331,49 @@
             };
 
             const handleUserDeleteBooking = async (id) => {
-                if (!confirm("هل أنت متأكد من إلغاء هذا الحجز؟")) return;
-                try {
-                    if (isOnlineMode && db) {
-                        await deleteDoc(doc(db, "bookings", id));
-                        setMyBookingsList(prev => prev.filter(b => b.id !== id));
-                        alert("تم إلغاء الحجز بنجاح.");
-                    }
-                } catch (error) {
-                    console.error("Error deleting booking:", error);
-                    alert("حدث خطأ أثناء الإلغاء.");
+                if (confirm("إلغاء الحجز؟") && isOnlineMode && db) {
+                    await deleteDoc(doc(db, "bookings", id));
+                    setMyBookingsList(prev => prev.filter(b => b.id !== id));
+                    alert("تم الإلغاء.");
                 }
             };
 
             const openMyBookingsModal = () => {
-                setShowMyBookingsModal(true);
-                setMyBookingsPhone('');
-                setIsMemberVerifiedForList(false);
-                setMyBookingsList([]);
+                setShowMyBookingsModal(true); setMyBookingsPhone(''); setIsMemberVerifiedForList(false); setMyBookingsList([]);
             };
 
-            // --- منطق العضوية والحجز ---
             const handleVerifyMember = async (e) => {
                 e.preventDefault();
                 setLoading(true);
-
                 if (isOnlineMode && db) {
                     const q = query(collection(db, "members"), where("phone", "==", inputPhone));
-                    const querySnapshot = await getDocs(q);
-
-                    if (!querySnapshot.empty) {
-                        const memberData = querySnapshot.docs[0].data();
+                    const snap = await getDocs(q);
+                    if (!snap.empty) {
+                        const memberData = snap.docs[0].data();
                         if (memberData.password === inputPassword) {
                             setVerifiedMember(memberData);
                             setBookingStep('confirm');
-                        } else {
-                            alert("كلمة المرور غير صحيحة.");
-                        }
-                    } else {
-                        alert("عذراً، هذا الرقم غير مسجل في نظام العضوية.");
-                    }
-                } else {
-                    alert("يجب أن تكون متصلاً للتحقق من العضوية.");
+                        } else alert("كلمة المرور خطأ");
+                    } else alert("رقم غير مسجل");
                 }
                 setLoading(false);
             };
 
             const handleAddMember = async (e) => {
                 e.preventDefault();
-                if (!newMemberName || !newMemberPhone || !newMemberCivilId || !newMemberPassword) {
-                    alert("يرجى تعبئة جميع الحقول بما في ذلك كلمة المرور");
-                    return;
-                }
-
+                if (!newMemberName || !newMemberPhone || !newMemberCivilId || !newMemberPassword) return;
                 try {
                     if (isOnlineMode && db) {
                         await addDoc(collection(db, "members"), {
-                            name: newMemberName,
-                            phone: newMemberPhone,
-                            civilId: newMemberCivilId,
-                            password: newMemberPassword,
-                            createdAt: new Date()
+                            name: newMemberName, phone: newMemberPhone, civilId: newMemberCivilId, password: newMemberPassword, createdAt: new Date()
                         });
-                        alert("تم إضافة العضو بنجاح");
-                        setNewMemberName(''); setNewMemberPhone(''); setNewMemberCivilId(''); setNewMemberPassword('');
+                        alert("تمت الإضافة"); setNewMemberName(''); setNewMemberPhone(''); setNewMemberCivilId(''); setNewMemberPassword('');
                     }
-                } catch (error) { console.error(error); alert("خطأ."); }
+                } catch (error) { alert("خطأ"); }
             };
 
             const handleDeleteMember = async (id) => {
-                if (!confirm("حذف العضو؟")) return;
-                if (isOnlineMode && db) await deleteDoc(doc(db, "members", id));
+                if (confirm("حذف العضو؟") && isOnlineMode && db) await deleteDoc(doc(db, "members", id));
             };
 
             const confirmBooking = async () => {
@@ -393,16 +381,23 @@
                 setLoading(true);
                 try {
                     if (isOnlineMode && db) {
-                        const q = query(collection(db, "bookings"), where("date", "==", selectedDate), where("time", "==", selectedTime));
-                        const snap = await getDocs(q);
-                        if(!snap.empty) {
-                             alert("عذراً، تم حجز الموعد للتو.");
-                             setLoading(false); setShowModal(false); return;
+                        // التحقق من تعارض المواعيد للساعات المختارة
+                        const startHour = timeToHour[selectedTime];
+                        const hoursToCheck = [];
+                        for(let i=0; i < bookingDuration; i++) {
+                            const timeLabel = hourToTime[startHour + i];
+                            if(timeLabel) hoursToCheck.push(timeLabel);
                         }
 
-                        const memberBookings = fullBookingsList.filter(b => b.phone === verifiedMember.phone);
-                        const bookingCount = memberBookings.length;
-                        const isFree = (bookingCount + 1) % 5 === 0;
+                        // فحص محلي أسرع بناء على الـ State المحدثة
+                        const hasConflict = hoursToCheck.some(t => bookings[selectedDate] && bookings[selectedDate][t]);
+
+                        if(hasConflict) { 
+                             alert("عذراً، الوقت الذي اخترته يتعارض مع حجز موجود (ربما في الساعة الثانية أو الثالثة من مدة الحجز)."); 
+                             setLoading(false); setShowModal(false); return; 
+                        }
+
+                        const totalPrice = calculateTotalPrice();
 
                         await addDoc(collection(db, "bookings"), {
                             date: selectedDate,
@@ -410,22 +405,24 @@
                             name: verifiedMember.name,
                             phone: verifiedMember.phone,
                             civilId: verifiedMember.civilId,
-                            isFree: isFree,
-                            paymentStatus: isFree ? "مجاني (مكافأة)" : "مدفوع",
+                            isFree: false, 
+                            duration: bookingDuration,
+                            waterQuantity: waterQuantity,
+                            hasWater: waterQuantity > 0,
+                            totalPrice: totalPrice,
+                            bookingType: bookingType,
+                            paymentStatus: "مدفوع",
                             createdAt: new Date()
                         });
-
-                        setIsFreeBookingSuccess(isFree);
                     }
                     setShowModal(false); setShowSuccess(true);
                     setTimeout(() => setShowSuccess(false), 4000);
                 } catch (error) { console.error(error); alert("خطأ"); } finally { setLoading(false); }
             };
 
-            // --- دوال الأدمن ---
             const handleAdminLogin = () => {
-                if (isAdmin) { setIsAdmin(false); return; }
-                if (prompt("كلمة المرور:") === "admin123") { setIsAdmin(true); alert("تم الدخول كمسؤول"); }
+                if (isAdmin) setIsAdmin(false);
+                else if (prompt("كلمة المرور:") === "admin123") { setIsAdmin(true); alert("أهلاً بك"); }
                 else alert("خطأ");
             };
 
@@ -436,19 +433,18 @@
                     setNewNewsText('');
                 }
             };
-            
             const handleDeleteNews = async (id) => { if(isOnlineMode && db && confirm("حذف؟")) await deleteDoc(doc(db, "news", id)); };
 
             const handlePrintPDF = () => {
                 if (fullBookingsList.length === 0) return alert("لا توجد بيانات");
                 const w = window.open('', '_blank');
-                w.document.write(`<html dir="rtl"><head><title>تقرير</title><style>body{font-family:sans-serif;padding:20px}table{width:100%;border-collapse:collapse}th,td{border:1px solid #ddd;padding:8px;text-align:right}th{background:#eee}</style></head><body><h2>سجل الحجوزات</h2><table><thead><tr><th>التاريخ</th><th>الوقت</th><th>الاسم</th><th>الهاتف</th><th>الحالة</th></tr></thead><tbody>${fullBookingsList.map(r => `<tr><td>${r.date}</td><td>${r.time}</td><td>${r.name}</td><td>${r.phone}</td><td>${r.isFree ? '<b>مجاني</b>' : 'مدفوع'}</td></tr>`).join('')}</tbody></table><script>setTimeout(()=>window.print(),500)<\/script></body></html>`);
+                w.document.write(`<html dir="rtl"><head><title>تقرير</title><style>body{font-family:sans-serif;padding:20px}table{width:100%;border-collapse:collapse}th,td{border:1px solid #ddd;padding:8px;text-align:right}th{background:#eee}</style></head><body><h2>سجل الحجوزات</h2><table><thead><tr><th>التاريخ</th><th>الوقت</th><th>الاسم</th><th>المدة</th><th>السعر</th><th>الماء</th></tr></thead><tbody>${fullBookingsList.map(r => `<tr><td>${r.date}</td><td>${r.time}</td><td>${r.name}</td><td>${r.duration || 1}س</td><td>${r.totalPrice || 0} ر.ع</td><td>${r.waterQuantity ? r.waterQuantity + ' كرتون' : '-'}</td></tr>`).join('')}</tbody></table><script>setTimeout(()=>window.print(),500)<\/script></body></html>`);
                 w.document.close();
             };
 
             const handleExportExcel = () => {
                 if (fullBookingsList.length === 0) return alert("لا توجد بيانات");
-                let csv = "\uFEFFالتاريخ,الوقت,الاسم,الهاتف,الحالة\n" + fullBookingsList.map(r => `${r.date},${r.time},${r.name},"${r.phone}",${r.isFree ? 'مجاني' : 'مدفوع'}`).join("\n");
+                let csv = "\uFEFFالتاريخ,الوقت,الاسم,الهاتف,المدة,السعر,الماء\n" + fullBookingsList.map(r => `${r.date},${r.time},${r.name},"${r.phone}",${r.duration||1},${r.totalPrice||0},${r.waterQuantity || 0}`).join("\n");
                 const url = URL.createObjectURL(new Blob([csv], {type: 'text/csv'}));
                 const a = document.createElement('a'); a.href=url; a.download='bookings.csv'; a.click();
             };
@@ -462,22 +458,13 @@
                 }
             };
 
-            const getMemberProgress = () => {
-                if(!verifiedMember) return 0;
-                const count = fullBookingsList.filter(b => b.phone === verifiedMember.phone).length;
-                return count % 5;
-            };
-
             return (
                 <div className="min-h-screen flex flex-col bg-gray-50 font-sans text-gray-800">
-                    
-                    {/* Header */}
                     <header className="bg-green-800 text-white shadow-lg sticky top-0 z-40">
                         <div className="container mx-auto px-4 py-3 flex justify-between items-center">
                             <div className="flex items-center gap-3">
                                 <div className="w-24 h-24 flex-shrink-0 transform hover:scale-105 transition-all">
-                                    <img src="Gemini_Generated_Image_ewb094ewb094ewb0.jpg" alt="شعار" className="w-full h-full object-contain drop-shadow-lg" 
-                                         onError={(e)=>{e.target.style.display='none';e.target.parentNode.innerHTML='⚽'}} />
+                                    <img src="Gemini_Generated_Image_ewb094ewb094ewb0.jpg" alt="شعار" className="w-full h-full object-contain drop-shadow-lg" onError={(e)=>{e.target.style.display='none';e.target.parentNode.innerHTML='⚽'}} />
                                 </div>
                                 <div>
                                     <h1 className="text-xl md:text-2xl font-bold">فريق الظاهر الرياضي</h1>
@@ -485,168 +472,119 @@
                                 </div>
                             </div>
                             <div className="flex gap-2 items-center">
-                                <button onClick={openMyBookingsModal} className="hidden md:flex items-center gap-1 bg-yellow-500 hover:bg-yellow-600 text-green-900 font-bold text-xs px-3 py-2 rounded-full transition shadow-md">
-                                    <List size={14}/> حجوزاتي
-                                </button>
-                                <div className="flex items-center gap-2 text-xs bg-green-900/50 px-3 py-1 rounded-full">
-                                    {isOnlineMode ? <span className="text-green-100 hidden md:inline">متصل</span> : <span className="text-yellow-100 hidden md:inline">غير متصل</span>}
-                                </div>
+                                <button onClick={openMyBookingsModal} className="hidden md:flex items-center gap-1 bg-yellow-500 hover:bg-yellow-600 text-green-900 font-bold text-xs px-3 py-2 rounded-full transition shadow-md"><List size={14}/> حجوزاتي</button>
+                                <div className="flex items-center gap-2 text-xs bg-green-900/50 px-3 py-1 rounded-full">{isOnlineMode ? <span className="text-green-100 hidden md:inline">متصل</span> : <span className="text-yellow-100 hidden md:inline">غير متصل</span>}</div>
                             </div>
                         </div>
-                        {/* Mobile Buttons */}
-                        <div className="md:hidden px-4 pb-2">
-                             <button onClick={openMyBookingsModal} className="w-full flex justify-center items-center gap-1 bg-yellow-500 hover:bg-yellow-600 text-green-900 font-bold text-xs px-3 py-2 rounded-lg transition shadow-md">
-                                <List size={14}/> إدارة حجوزاتي
-                            </button>
-                        </div>
+                        <div className="md:hidden px-4 pb-2"><button onClick={openMyBookingsModal} className="w-full flex justify-center items-center gap-1 bg-yellow-500 hover:bg-yellow-600 text-green-900 font-bold text-xs px-3 py-2 rounded-lg transition shadow-md"><List size={14}/> إدارة حجوزاتي</button></div>
                     </header>
 
-                    {/* News Ticker */}
                     <div className="bg-yellow-500 text-green-900 py-2 border-b-4 border-green-700 relative overflow-hidden shadow-sm">
                         <div className="flex items-center">
-                            <div className="bg-yellow-700 text-white px-3 py-1 z-10 font-bold text-sm absolute right-0 h-full flex items-center gap-2 shadow-lg pl-4">
-                                <img src="Gemini_Generated_Image_ewb094ewb094ewb0.jpg" className="w-6 h-6 object-contain" alt="شعار" />
-                                <span>أخبار الفريق</span>
-                            </div>
-                            <div className="news-ticker-container flex-1 mr-36">
-                                <div className="news-ticker-content">
-                                    {newsItems.length > 0 ? newsItems.map((n,i)=><span key={i} className="mx-8 font-bold">✦ {n.text}</span>) : <span className="mx-8 font-bold">اهلا وسهلا بكم في نظام حجز ملعب فريق الظاهر الرياضي المعشب للحجز نرجو طلب العضوية الدائمة مجانا</span>}
-                                </div>
-                            </div>
+                            <div className="bg-yellow-700 text-white px-3 py-1 z-10 font-bold text-sm absolute right-0 h-full flex items-center gap-2 shadow-lg pl-4"><img src="Gemini_Generated_Image_ewb094ewb094ewb0.jpg" className="w-6 h-6 object-contain" alt="شعار" /><span>أخبار الفريق</span></div>
+                            <div className="news-ticker-container flex-1 mr-36"><div className="news-ticker-content">{newsItems.length > 0 ? newsItems.map((n,i)=><span key={i} className="mx-8 font-bold">✦ {n.text}</span>) : <span className="mx-8 font-bold">اهلا وسهلا بكم في نظام حجز ملعب فريق الظاهر الرياضي المعشب للحجز نرجو طلب العضوية الدائمة مجانا</span>}</div></div>
                         </div>
                     </div>
 
-                    {/* Hero */}
-                    <div className="relative bg-green-900 h-64 flex items-center justify-center overflow-hidden">
-                        <div className="absolute inset-0 opacity-40 bg-[url('https://images.unsplash.com/photo-1529900748604-07564a03e7a6?ixlib=rb-1.2.1&auto=format&fit=crop&w=1950&q=80')] bg-cover bg-center"></div>
-                        <div className="relative z-10 text-center">
-                            <h2 className="text-3xl md:text-5xl font-bold text-white mb-4 shadow-sm">نظام حجز الملاعب للأعضاء</h2>
-                            <a href="#booking" className="inline-block bg-yellow-500 text-green-900 px-8 py-3 rounded-full font-bold shadow-lg hover:bg-yellow-400 transition">احجز الآن</a>
+                    {/* Packages Section */}
+                    <div className="container mx-auto px-4 mt-8">
+                        <h3 className="text-2xl font-bold text-center mb-6 flex items-center justify-center gap-2 text-green-800"><Package /> باقات الحجز والعروض</h3>
+                        <div className="grid md:grid-cols-4 gap-4">
+                            <div className="bg-white p-4 rounded-xl shadow border border-green-100 text-center hover:scale-105 transition">
+                                <div className="bg-green-100 w-12 h-12 rounded-full flex items-center justify-center mx-auto mb-2 text-green-700"><Star size={24}/></div>
+                                <h4 className="font-bold text-lg">الباقة الأساسية</h4>
+                                <p className="text-sm text-gray-500 my-2">حجز شهري (يومين أسبوعياً)</p>
+                                <p className="font-bold text-green-600 text-xl">10 ريال <span className="text-xs text-gray-400">/يوم</span></p>
+                                <p className="text-xs text-red-500 mt-1">*دفع مسبق</p>
+                            </div>
+                            <div className="bg-white p-4 rounded-xl shadow border border-blue-100 text-center hover:scale-105 transition">
+                                <div className="bg-blue-100 w-12 h-12 rounded-full flex items-center justify-center mx-auto mb-2 text-blue-700"><Users size={24}/></div>
+                                <h4 className="font-bold text-lg">باقة فرق الوادي</h4>
+                                <p className="text-sm text-gray-500 my-2">للفرق التابعة للوادي</p>
+                                <p className="font-bold text-blue-600 text-xl">10 ريال <span className="text-xs text-gray-400">/حجز</span></p>
+                            </div>
+                            <div className="bg-white p-4 rounded-xl shadow border border-purple-100 text-center hover:scale-105 transition">
+                                <div className="bg-purple-100 w-12 h-12 rounded-full flex items-center justify-center mx-auto mb-2 text-purple-700"><Trophy size={24}/></div>
+                                <h4 className="font-bold text-lg">باقة الدوري</h4>
+                                <p className="text-sm text-gray-500 my-2">للمنافسات الطويلة</p>
+                                <p className="font-bold text-purple-600">أسعار تنافسية</p>
+                            </div>
+                            <div className="bg-white p-4 rounded-xl shadow border border-yellow-100 text-center hover:scale-105 transition">
+                                <div className="bg-yellow-100 w-12 h-12 rounded-full flex items-center justify-center mx-auto mb-2 text-yellow-700"><Award size={24}/></div>
+                                <h4 className="font-bold text-lg">باقة البطولة</h4>
+                                <p className="text-sm text-gray-500 my-2">للتجمعات الكبيرة</p>
+                                <p className="font-bold text-yellow-600">أقل الأسعار</p>
+                            </div>
                         </div>
                     </div>
 
                     <main className="container mx-auto px-4 py-8 flex-grow space-y-12">
-                        
-                        {/* Booking Section */}
                         <section id="booking" className="scroll-mt-32">
                             <div className="flex justify-between items-center mb-4 border-r-4 border-green-600 pr-3">
-                                <div className="flex items-center gap-3">
-                                    <h3 className="text-2xl font-bold">جدول الحجوزات</h3>
-                                    {isSystemLocked && (
-                                        <span className="bg-red-500 text-white text-xs px-3 py-1 rounded-full font-bold flex items-center gap-1 shadow-md animate-pulse">
-                                            <Lock size={12} /> النظام مغلق
-                                        </span>
-                                    )}
-                                </div>
+                                <div className="flex items-center gap-3"><h3 className="text-2xl font-bold">جدول الحجوزات</h3>{isSystemLocked && <span className="bg-red-500 text-white text-xs px-3 py-1 rounded-full font-bold animate-pulse"><Lock size={12}/> مغلق</span>}</div>
                                 {isAdmin && <span className="bg-red-100 text-red-600 text-xs px-2 py-1 rounded font-bold">Admin Mode</span>}
                             </div>
-
+                            {permissionError && <div className="bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded relative mb-4 text-center"><strong className="font-bold flex items-center justify-center gap-2"><AlertTriangle/> تنبيه!</strong>انتهت صلاحية قواعد الأمان.</div>}
                             <div className="bg-white rounded-xl shadow border border-gray-100 p-6 relative">
-                                {isSystemLocked && !isAdmin && (
-                                    <div className="absolute inset-0 bg-white/80 z-20 flex flex-col items-center justify-center backdrop-blur-sm rounded-xl">
-                                        <Lock size={48} className="text-gray-400 mb-2"/>
-                                        <p className="text-xl font-bold text-gray-600">النظام مغلق مؤقتاً للصيانة</p>
-                                        <p className="text-sm text-gray-500">يرجى المحاولة في وقت لاحق</p>
-                                    </div>
-                                )}
-
+                                {isSystemLocked && !isAdmin && <div className="absolute inset-0 bg-white/95 z-20 flex flex-col items-center justify-center backdrop-blur-sm rounded-xl text-center p-4"><div className="bg-red-100 p-4 rounded-full mb-4"><Lock size={48} className="text-red-500"/></div><p className="text-xl font-bold text-gray-800">النظام مغلق مؤقتاً</p></div>}
                                 <div className="mb-6">
                                     <label className="block font-bold mb-2 text-gray-700">تاريخ الحجز:</label>
-                                    <input type="date" value={selectedDate} min={new Date().toISOString().split('T')[0]} 
-                                           onChange={(e)=>{setSelectedDate(e.target.value); setSelectedTime(null);}} 
-                                           className="w-full md:w-1/3 p-2 border rounded-lg focus:ring-2 focus:ring-green-500 outline-none" />
+                                    <input type="date" value={selectedDate} min={new Date().toISOString().split('T')[0]} onChange={(e)=>{setSelectedDate(e.target.value); setSelectedTime(null);}} className="w-full md:w-1/3 p-2 border rounded-lg focus:ring-2 focus:ring-green-500 outline-none" />
                                 </div>
-
-                                <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
-                                    {timeSlots.map((time, i) => {
-                                        const booked = bookings[selectedDate] && bookings[selectedDate][time];
-                                        return (
-                                            <button key={i} disabled={booked && !isAdmin} onClick={()=>handleSlotClick(time)}
-                                                className={`p-3 rounded-lg border flex flex-col items-center justify-center gap-1 transition
-                                                ${booked ? (isAdmin?'bg-red-50 border-red-300 text-red-600':'bg-gray-100 text-gray-400 cursor-not-allowed') : 'bg-white border-green-200 text-green-700 hover:bg-green-50 hover:shadow'}`}>
-                                                <Clock size={16} />
-                                                <span className="font-bold">{time}</span>
-                                                <span className="text-xs">{booked ? 'محجوز' : 'متاح'}</span>
-                                            </button>
-                                        )
-                                    })}
-                                </div>
+                                
+                                {/* عرض الفترات (صباحي ومسائي) */}
+                                {periods.map((period, pIndex) => (
+                                    <div key={pIndex} className="mb-6 last:mb-0">
+                                        <h4 className="font-bold text-green-800 mb-3 flex items-center gap-2 border-b border-green-100 pb-2">
+                                            <period.icon size={18} className="text-yellow-500"/> {period.label}
+                                        </h4>
+                                        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+                                            {period.slots.map((time, i) => {
+                                                const booked = bookings[selectedDate] && bookings[selectedDate][time];
+                                                return (
+                                                    <button key={i} disabled={booked && !isAdmin} onClick={()=>handleSlotClick(time)}
+                                                        className={`p-3 rounded-lg border flex flex-col items-center justify-center gap-1 transition ${booked ? (isAdmin?'bg-red-50 border-red-300 text-red-600':'bg-gray-100 text-gray-400 cursor-not-allowed') : 'bg-white border-green-200 text-green-700 hover:bg-green-50 hover:shadow'}`}>
+                                                        <Clock size={16} />
+                                                        <span className="font-bold">{time}</span>
+                                                        <span className="text-xs">{booked ? 'محجوز' : 'متاح'}</span>
+                                                    </button>
+                                                )
+                                            })}
+                                        </div>
+                                    </div>
+                                ))}
                             </div>
                         </section>
 
-                        {/* Admin Dashboard */}
                         {isAdmin && (
                             <div className="space-y-6 animate-fade-in">
-                                {/* لوحة تحكم النظام (جديد) */}
                                 <section className="bg-white p-6 rounded-xl shadow border-2 border-red-200">
-                                    <h3 className="text-lg font-bold flex items-center gap-2 text-red-800 mb-4">
-                                        <Key className="w-5 h-5" /> التحكم بالنظام
-                                    </h3>
+                                    <h3 className="text-lg font-bold flex items-center gap-2 text-red-800 mb-4"><Key className="w-5 h-5" /> التحكم بالنظام</h3>
                                     <div className="flex flex-wrap gap-4">
-                                        <button 
-                                            onClick={toggleSystemLock}
-                                            className={`flex items-center gap-2 px-4 py-2 rounded-lg font-bold shadow text-white transition ${isSystemLocked ? 'bg-green-600 hover:bg-green-700' : 'bg-red-600 hover:bg-red-700'}`}
-                                        >
-                                            {isSystemLocked ? <><Power size={18}/> تفعيل النظام (فتح)</> : <><PowerOff size={18}/> قفل النظام (إيقاف)</>}
-                                        </button>
-                                        
-                                        <button 
-                                            onClick={handleDeletePastBookings}
-                                            className="flex items-center gap-2 bg-orange-500 hover:bg-orange-600 text-white px-4 py-2 rounded-lg font-bold shadow"
-                                        >
-                                            <CalendarX size={18} /> تنظيف السجل (حذف السابق)
-                                        </button>
+                                        <button onClick={toggleSystemLock} className={`flex items-center gap-2 px-4 py-2 rounded-lg font-bold shadow text-white transition ${isSystemLocked ? 'bg-green-600' : 'bg-red-600'}`}>{isSystemLocked ? <><Power size={18}/> فتح النظام</> : <><PowerOff size={18}/> قفل النظام</>}</button>
+                                        <button onClick={handleDeletePastBookings} className="flex items-center gap-2 bg-orange-500 hover:bg-orange-600 text-white px-4 py-2 rounded-lg font-bold shadow"><CalendarX size={18} /> تنظيف السجل</button>
                                     </div>
-                                    <p className="text-xs text-gray-500 mt-2">
-                                        * قفل النظام يمنع الأعضاء من الحجز. * تنظيف السجل يحذف الحجوزات التي انتهى تاريخها فقط.
-                                    </p>
                                 </section>
 
-                                {/* سجل الحجوزات الشامل مع الحذف الفردي (جديد) */}
                                 <section className="bg-white p-6 rounded-xl shadow border-2 border-green-100 mt-6">
-                                    <h3 className="text-lg font-bold flex items-center gap-2 text-green-800 mb-4">
-                                        <List className="w-5 h-5" /> سجل الحجوزات الكامل (إدارة فردية)
-                                    </h3>
+                                    <h3 className="text-lg font-bold flex items-center gap-2 text-green-800 mb-4"><List className="w-5 h-5" /> سجل الحجوزات</h3>
                                     <div className="overflow-x-auto max-h-96">
                                         <table className="w-full text-sm text-right">
-                                            <thead className="bg-green-50 text-green-900 sticky top-0">
-                                                <tr>
-                                                    <th className="p-3">التاريخ</th>
-                                                    <th className="p-3">الوقت</th>
-                                                    <th className="p-3">الاسم</th>
-                                                    <th className="p-3">الهاتف</th>
-                                                    <th className="p-3">الحالة</th>
-                                                    <th className="p-3">إجراء</th>
-                                                </tr>
-                                            </thead>
+                                            <thead className="bg-green-50 text-green-900 sticky top-0"><tr><th className="p-3">التاريخ</th><th className="p-3">الوقت</th><th className="p-3">الاسم</th><th className="p-3">السعر</th><th className="p-3">الماء</th><th className="p-3">إجراء</th></tr></thead>
                                             <tbody>
                                                 {fullBookingsList.map(b => (
                                                     <tr key={b.id} className="border-b hover:bg-green-50/50">
-                                                        <td className="p-3">{b.date}</td>
-                                                        <td className="p-3">{b.time}</td>
-                                                        <td className="p-3">{b.name}</td>
-                                                        <td className="p-3 dir-ltr text-right">{b.phone}</td>
-                                                        <td className="p-3">
-                                                            {b.isFree ? <span className="text-green-600 font-bold text-xs">مجاني</span> : "مدفوع"}
-                                                        </td>
-                                                        <td className="p-3">
-                                                            <button 
-                                                                onClick={() => handleAdminDeleteBooking(b.id)}
-                                                                className="text-red-500 hover:bg-red-100 p-2 rounded transition"
-                                                                title="حذف هذا الحجز"
-                                                            >
-                                                                <Trash2 size={16}/>
-                                                            </button>
-                                                        </td>
+                                                        <td className="p-3">{b.date}</td><td className="p-3">{b.time}</td><td className="p-3">{b.name}</td>
+                                                        <td className="p-3">{b.totalPrice} ر.ع</td>
+                                                        <td className="p-3">{b.waterQuantity > 0 ? <div className="flex items-center gap-1 text-blue-600 font-bold"><Droplets size={14}/> {b.waterQuantity}</div> : '-'}</td>
+                                                        <td className="p-3"><button onClick={() => handleAdminDeleteBooking(b.id)} className="text-red-500 hover:bg-red-100 p-2 rounded"><Trash2 size={16}/></button></td>
                                                     </tr>
                                                 ))}
-                                                {fullBookingsList.length === 0 && <tr><td colSpan="6" className="text-center p-4 text-gray-500">لا توجد حجوزات مسجلة</td></tr>}
                                             </tbody>
                                         </table>
                                     </div>
                                 </section>
 
-                                {/* إدارة الأعضاء */}
                                 <section className="bg-white p-6 rounded-xl shadow border-2 border-blue-100">
                                     <h3 className="text-lg font-bold flex items-center gap-2 text-blue-800 mb-4"><Users className="w-5 h-5" /> إدارة العضويات</h3>
                                     <form onSubmit={handleAddMember} className="grid md:grid-cols-5 gap-3 mb-6 bg-blue-50 p-4 rounded-lg">
@@ -660,9 +598,7 @@
                                         <table className="w-full text-sm text-right">
                                             <thead className="bg-gray-100"><tr><th className="p-2">الاسم</th><th className="p-2">الهاتف</th><th className="p-2">الرقم المدني</th><th className="p-2">كلمة المرور</th><th className="p-2">حذف</th></tr></thead>
                                             <tbody>
-                                                {membersList.map(m => (
-                                                    <tr key={m.id} className="border-b hover:bg-gray-50"><td className="p-2">{m.name}</td><td className="p-2 dir-ltr text-right">{m.phone}</td><td className="p-2">{m.civilId}</td><td className="p-2 text-gray-500">{m.password}</td><td className="p-2"><button onClick={()=>handleDeleteMember(m.id)} className="text-red-500 hover:bg-red-100 p-1 rounded"><Trash2 size={16}/></button></td></tr>
-                                                ))}
+                                                {membersList.map(m => (<tr key={m.id} className="border-b hover:bg-gray-50"><td className="p-2">{m.name}</td><td className="p-2 dir-ltr text-right">{m.phone}</td><td className="p-2">{m.civilId}</td><td className="p-2 text-gray-500">{m.password}</td><td className="p-2"><button onClick={()=>handleDeleteMember(m.id)} className="text-red-500 hover:bg-red-100 p-1 rounded"><Trash2 size={16}/></button></td></tr>))}
                                             </tbody>
                                         </table>
                                     </div>
@@ -670,49 +606,14 @@
 
                                 {/* قسم الأعضاء الأكثر نشاطاً */}
                                 <section className="bg-white p-6 rounded-xl shadow border-2 border-purple-100 mt-6">
-                                    <h3 className="text-lg font-bold flex items-center gap-2 text-purple-800 mb-4">
-                                        <Award className="w-5 h-5" /> رصيد نقاط الأعضاء
-                                    </h3>
-                                    <div className="overflow-x-auto">
-                                        <table className="w-full text-sm text-right">
-                                            <thead className="bg-purple-50 text-purple-900">
-                                                <tr>
-                                                    <th className="p-3">اسم العضو</th>
-                                                    <th className="p-3">رقم الهاتف</th>
-                                                    <th className="p-3">الرصيد الحالي</th>
-                                                    <th className="p-3">المكافآت</th>
-                                                </tr>
-                                            </thead>
-                                            <tbody>
-                                                {memberStats.map(m => (
-                                                    <tr key={m.id} className="border-b hover:bg-purple-50/50">
-                                                        <td className="p-3 font-medium">{m.name}</td>
-                                                        <td className="p-3 dir-ltr text-right">{m.phone}</td>
-                                                        <td className="p-3 font-bold text-center">{m.cycleCount} / 5</td>
-                                                        <td className="p-3">
-                                                            {m.cycleCount === 4 ? (
-                                                                <span className="flex items-center gap-1 text-xs font-bold text-green-700 bg-green-100 px-3 py-1 rounded-full w-fit animate-pulse border border-green-200">
-                                                                    <Gift size={14} /> الحجز القادم مجاني!
-                                                                </span>
-                                                            ) : (
-                                                                <span className="text-xs text-gray-400">باقي {4 - m.cycleCount} للحجز المجاني</span>
-                                                            )}
-                                                        </td>
-                                                    </tr>
-                                                ))}
-                                                {memberStats.length === 0 && <tr><td colSpan="4" className="text-center p-4 text-gray-500">لا توجد إحصائيات حتى الآن</td></tr>}
-                                            </tbody>
-                                        </table>
-                                    </div>
+                                    <h3 className="text-lg font-bold flex items-center gap-2 text-purple-800 mb-4"><Award className="w-5 h-5" /> الأعضاء الأكثر نشاطاً</h3>
+                                    <div className="overflow-x-auto"><table className="w-full text-sm text-right"><thead className="bg-purple-50 text-purple-900"><tr><th className="p-3">اسم العضو</th><th className="p-3">رقم الهاتف</th><th className="p-3">عدد الحجوزات</th></tr></thead><tbody>{memberStats.map(m => (<tr key={m.id} className="border-b hover:bg-purple-50/50"><td className="p-3 font-medium">{m.name}</td><td className="p-3 dir-ltr text-right">{m.phone}</td><td className="p-3 font-bold text-center">{m.totalBookings}</td></tr>))}</tbody></table></div>
                                 </section>
 
                                 <div className="grid md:grid-cols-2 gap-6">
                                     <section className="bg-white p-6 rounded-xl shadow border border-gray-200">
                                         <h3 className="text-lg font-bold mb-4 flex gap-2"><Megaphone size={20}/> شريط الأخبار</h3>
-                                        <form onSubmit={handleAddNews} className="flex gap-2 mb-4">
-                                            <input type="text" value={newNewsText} onChange={e=>setNewNewsText(e.target.value)} className="flex-1 p-2 border rounded" placeholder="خبر جديد..." />
-                                            <button className="bg-yellow-500 text-white p-2 rounded hover:bg-yellow-600"><Plus size={18}/></button>
-                                        </form>
+                                        <form onSubmit={handleAddNews} className="flex gap-2 mb-4"><input type="text" value={newNewsText} onChange={e=>setNewNewsText(e.target.value)} className="flex-1 p-2 border rounded" placeholder="خبر جديد..." /><button className="bg-yellow-500 text-white p-2 rounded hover:bg-yellow-600"><Plus size={18}/></button></form>
                                         <div className="max-h-40 overflow-y-auto space-y-2">{newsItems.map(n=>(<div key={n.id} className="flex justify-between bg-gray-50 p-2 rounded text-sm"><span>{n.text}</span><button onClick={()=>handleDeleteNews(n.id)} className="text-red-500"><X size={14}/></button></div>))}</div>
                                     </section>
                                     <section className="bg-white p-6 rounded-xl shadow border border-gray-200">
@@ -726,28 +627,13 @@
                                 </div>
                             </div>
                         )}
-
-                        <section className="grid md:grid-cols-2 gap-6">
-                            <div className="bg-white p-6 rounded-xl shadow text-center border-b-4 border-green-500">
-                                <div className="w-12 h-12 mx-auto bg-green-100 rounded-full flex items-center justify-center text-green-600 mb-3"><Star /></div>
-                                <h4 className="font-bold text-lg">عشب طبيعي فاخر</h4>
-                            </div>
-                            <div className="bg-white p-6 rounded-xl shadow text-center border-b-4 border-blue-500">
-                                <div className="w-12 h-12 mx-auto bg-blue-100 rounded-full flex items-center justify-center text-blue-600 mb-3"><MapPin /></div>
-                                <h4 className="font-bold text-lg">موقع استراتيجي</h4>
-                            </div>
-                        </section>
+                        <section className="grid md:grid-cols-2 gap-6"><div className="bg-white p-6 rounded-xl shadow text-center border-b-4 border-green-500"><div className="w-12 h-12 mx-auto bg-green-100 rounded-full flex items-center justify-center text-green-600 mb-3"><Star /></div><h4 className="font-bold text-lg">عشب طبيعي فاخر</h4></div><div className="bg-white p-6 rounded-xl shadow text-center border-b-4 border-blue-500"><div className="w-12 h-12 mx-auto bg-blue-100 rounded-full flex items-center justify-center text-blue-600 mb-3"><MapPin /></div><h4 className="font-bold text-lg">موقع استراتيجي</h4></div></section>
                     </main>
 
                     <footer className="bg-gray-900 text-gray-400 py-6 text-center text-sm">
                         <div className="container mx-auto flex flex-col md:flex-row justify-between items-center px-4 gap-4">
-                            <div>
-                                <p>© {new Date().getFullYear()} فريق الظاهر الرياضي.</p>
-                                <p className="text-xs mt-1">تصميم: عبدالله بن خلف الرواحي</p>
-                            </div>
-                            <button onClick={handleAdminLogin} className="flex items-center gap-1 bg-gray-800 px-3 py-1 rounded-full hover:text-white transition">
-                                {isAdmin ? <Unlock size={12}/> : <Lock size={12}/>} {isAdmin ? 'خروج' : 'الإدارة'}
-                            </button>
+                            <div><p>© {new Date().getFullYear()} فريق الظاهر الرياضي.</p><p className="text-xs mt-1">تصميم: عبدالله بن خلف الرواحي</p></div>
+                            <button onClick={handleAdminLogin} className="flex items-center gap-1 bg-gray-800 px-3 py-1 rounded-full hover:text-white transition">{isAdmin ? <Unlock size={12}/> : <Lock size={12}/>} {isAdmin ? 'خروج' : 'الإدارة'}</button>
                         </div>
                     </footer>
 
@@ -760,9 +646,9 @@
                                     <button onClick={()=>setShowModal(false)}><XCircle/></button>
                                 </div>
                                 <div className="p-6">
-                                    <div className="bg-green-50 p-3 rounded-lg mb-6 border border-green-100 text-sm">
+                                    <div className="bg-green-50 p-3 rounded-lg mb-4 border border-green-100 text-sm">
                                         <div className="flex justify-between"><span>التاريخ:</span><span className="font-bold text-green-800">{selectedDate}</span></div>
-                                        <div className="flex justify-between mt-1"><span>الوقت:</span><span className="font-bold text-green-800">{selectedTime}</span></div>
+                                        <div className="flex justify-between mt-1"><span>الوقت (البداية):</span><span className="font-bold text-green-800">{selectedTime}</span></div>
                                     </div>
 
                                     {bookingStep === 'verify' ? (
@@ -771,41 +657,51 @@
                                                 <div className="w-12 h-12 bg-yellow-100 text-yellow-600 rounded-full flex items-center justify-center mx-auto mb-2"><User size={24}/></div>
                                                 <p className="text-sm text-gray-600">تسجيل الدخول للعضوية</p>
                                             </div>
-                                            <div>
-                                                <label className="block text-sm font-bold mb-1">رقم الهاتف</label>
-                                                <input type="tel" required autoFocus value={inputPhone} onChange={e=>setInputPhone(e.target.value)} 
-                                                       className="w-full p-3 border rounded-lg text-center text-lg tracking-widest" placeholder="9XXXXXXX" />
-                                            </div>
-                                            <div>
-                                                <label className="block text-sm font-bold mb-1">كلمة المرور</label>
-                                                <input type="password" required value={inputPassword} onChange={e=>setInputPassword(e.target.value)} 
-                                                       className="w-full p-3 border rounded-lg text-center text-lg" placeholder="******" />
-                                            </div>
-                                            <button type="submit" disabled={loading} className="w-full bg-blue-600 text-white font-bold py-3 rounded-lg hover:bg-blue-700 transition">
-                                                {loading ? "جاري التحقق..." : "تسجيل الدخول ومتابعة"}
-                                            </button>
+                                            <div><label className="block text-sm font-bold mb-1">رقم الهاتف</label><input type="tel" required autoFocus value={inputPhone} onChange={e=>setInputPhone(e.target.value)} className="w-full p-3 border rounded-lg text-center text-lg tracking-widest" placeholder="9XXXXXXX" /></div>
+                                            <div><label className="block text-sm font-bold mb-1">كلمة المرور</label><input type="password" required value={inputPassword} onChange={e=>setInputPassword(e.target.value)} className="w-full p-3 border rounded-lg text-center text-lg" placeholder="******" /></div>
+                                            <button type="submit" disabled={loading} className="w-full bg-blue-600 text-white font-bold py-3 rounded-lg hover:bg-blue-700 transition">{loading ? "جاري التحقق..." : "تسجيل الدخول ومتابعة"}</button>
                                         </form>
                                     ) : (
                                         <div className="space-y-4 animate-fade-in">
                                             <div className="bg-green-100 p-3 rounded text-green-800 text-center relative overflow-hidden">
-                                                {getMemberProgress() === 4 && (
-                                                    <div className="absolute top-0 right-0 left-0 bg-yellow-400 text-green-900 text-xs font-bold py-1 animate-pulse">
-                                                        🎉 مبروك! هذا الحجز مجاني 🎉
-                                                    </div>
-                                                )}
-                                                <p className={`text-sm ${getMemberProgress() === 4 ? 'mt-4' : ''}`}>أهلاً بك،</p>
+                                                <p className="text-sm">أهلاً بك،</p>
                                                 <p className="font-bold text-lg">{verifiedMember?.name}</p>
-                                                <div className="mt-2 text-xs flex justify-center items-center gap-2">
-                                                    <span>رصيد النقاط:</span>
-                                                    <div className="flex gap-1">
-                                                        {[...Array(5)].map((_, i) => (
-                                                            <div key={i} className={`w-3 h-3 rounded-full ${i < getMemberProgress() ? 'bg-green-600' : (i===4 && getMemberProgress()===4 ? 'bg-yellow-400 animate-bounce' : 'bg-gray-300')}`}></div>
-                                                        ))}
+                                                
+                                                {/* خيارات الحجز */}
+                                                <div className="bg-white p-3 rounded mt-3 text-right text-sm space-y-3">
+                                                    <div>
+                                                        <label className="font-bold block mb-1">نوع الحجز:</label>
+                                                        <select value={bookingType} onChange={e=>setBookingType(e.target.value)} className="w-full border p-1 rounded">
+                                                            <option value="standard">حجز عادي (10 ريال)</option>
+                                                            <option value="wadi">فرق الوادي / باقة أساسية (10 ريال)</option>
+                                                        </select>
+                                                    </div>
+                                                    <div>
+                                                        <label className="font-bold block mb-1">مدة اللعب:</label>
+                                                        <select value={bookingDuration} onChange={e=>setBookingDuration(parseInt(e.target.value))} className="w-full border p-1 rounded">
+                                                            <option value={1}>ساعة واحدة</option>
+                                                            <option value={2}>ساعتين</option>
+                                                            <option value={3}>3 ساعات (عرض خاص: الثالثة بنصف السعر)</option>
+                                                            <option value={4}>4 ساعات</option>
+                                                        </select>
+                                                    </div>
+                                                    <div className="flex items-center gap-2 mt-2 border-t pt-2">
+                                                        <label className="font-bold block mb-1 text-sm flex items-center gap-1"><Droplets size={14} className="text-blue-500"/> كراتين الماء (1 ريال للكرتون):</label>
+                                                        <div className="flex items-center gap-3 justify-end">
+                                                            <button onClick={() => setWaterQuantity(Math.max(0, waterQuantity - 1))} type="button" className="bg-gray-200 text-gray-600 p-1 rounded-full w-8 h-8 flex items-center justify-center font-bold hover:bg-gray-300 transition"><Minus size={16}/></button>
+                                                            <span className="font-bold text-lg w-6 text-center">{waterQuantity}</span>
+                                                            <button onClick={() => setWaterQuantity(waterQuantity + 1)} type="button" className="bg-blue-100 text-blue-600 p-1 rounded-full w-8 h-8 flex items-center justify-center font-bold hover:bg-blue-200 transition"><Plus size={16}/></button>
+                                                        </div>
                                                     </div>
                                                 </div>
+
+                                                <div className="mt-3 pt-3 border-t border-green-200">
+                                                    <p className="text-xs text-gray-500">السعر الإجمالي المتوقع:</p>
+                                                    <p className="font-bold text-xl text-green-900">{calculateTotalPrice()} ريال</p>
+                                                </div>
                                             </div>
-                                            <button onClick={confirmBooking} disabled={loading} className={`w-full text-white font-bold py-3 rounded-lg transition flex justify-center items-center gap-2 ${getMemberProgress() === 4 ? 'bg-yellow-500 hover:bg-yellow-600 text-green-900' : 'bg-green-700 hover:bg-green-800'}`}>
-                                                {loading ? <Loader2 className="animate-spin"/> : getMemberProgress() === 4 ? <><Gift/> تأكيد الحجز المجاني</> : <><CheckCircle/> تأكيد الحجز النهائي</>}
+                                            <button onClick={confirmBooking} disabled={loading} className="w-full bg-green-700 hover:bg-green-800 text-white font-bold py-3 rounded-lg transition flex justify-center items-center gap-2">
+                                                {loading ? <Loader2 className="animate-spin"/> : <><CheckCircle/> تأكيد الحجز النهائي</>}
                                             </button>
                                         </div>
                                     )}
@@ -826,37 +722,23 @@
                                     {!isMemberVerifiedForList ? (
                                         <form onSubmit={handleCheckMyBookings} className="space-y-4">
                                             <p className="text-center text-gray-600 text-sm mb-4">أدخل رقم هاتفك لعرض حجوزاتك القائمة</p>
-                                            <input type="tel" required value={myBookingsPhone} onChange={e=>setMyBookingsPhone(e.target.value)} 
-                                                   className="w-full p-3 border rounded-lg text-center text-lg" placeholder="رقم الهاتف" />
-                                            <button type="submit" disabled={myBookingsLoading} className="w-full bg-yellow-500 text-green-900 font-bold py-3 rounded-lg hover:bg-yellow-400">
-                                                {myBookingsLoading ? "جاري البحث..." : "عرض الحجوزات"}
-                                            </button>
+                                            <input type="tel" required value={myBookingsPhone} onChange={e=>setMyBookingsPhone(e.target.value)} className="w-full p-3 border rounded-lg text-center text-lg" placeholder="رقم الهاتف" />
+                                            <button type="submit" disabled={myBookingsLoading} className="w-full bg-yellow-500 text-green-900 font-bold py-3 rounded-lg hover:bg-yellow-400">{myBookingsLoading ? "جاري البحث..." : "عرض الحجوزات"}</button>
                                         </form>
                                     ) : (
                                         <div className="space-y-4">
-                                            <div className="flex justify-between items-center border-b pb-2">
-                                                <h4 className="font-bold text-gray-700">حجوزاتك القادمة:</h4>
-                                                <button onClick={()=>setIsMemberVerifiedForList(false)} className="text-xs text-blue-600 hover:underline">تغيير الرقم</button>
-                                            </div>
-                                            
+                                            <div className="flex justify-between items-center border-b pb-2"><h4 className="font-bold text-gray-700">حجوزاتك القادمة:</h4><button onClick={()=>setIsMemberVerifiedForList(false)} className="text-xs text-blue-600 hover:underline">تغيير الرقم</button></div>
                                             {myBookingsList.length > 0 ? (
-                                                <div className="max-h-64 overflow-y-auto space-y-2">
-                                                    {myBookingsList.map(booking => (
-                                                        <div key={booking.id} className={`flex justify-between items-center bg-gray-50 p-3 rounded-lg border ${booking.isFree ? 'border-yellow-300 bg-yellow-50' : 'border-gray-200'}`}>
-                                                            <div>
-                                                                <div className="font-bold text-green-700 flex items-center gap-2">
-                                                                    {booking.date} 
-                                                                    {booking.isFree && <span className="text-[10px] bg-yellow-200 text-yellow-800 px-2 py-0.5 rounded-full flex items-center gap-1"><Gift size={10}/> مجاني</span>}
-                                                                </div>
-                                                                <div className="text-sm text-gray-600">{booking.time}</div>
-                                                            </div>
-                                                            <button onClick={()=>handleUserDeleteBooking(booking.id)} 
-                                                                    className="bg-red-100 text-red-600 p-2 rounded-lg hover:bg-red-200 transition" title="إلغاء الحجز">
-                                                                <Trash2 size={18}/>
-                                                            </button>
+                                                <div className="max-h-64 overflow-y-auto space-y-2">{myBookingsList.map(booking => (
+                                                    <div key={booking.id} className="flex justify-between items-center bg-gray-50 p-3 rounded-lg border border-gray-200">
+                                                        <div>
+                                                            <div className="font-bold text-green-700 flex items-center gap-2">{booking.date}</div>
+                                                            <div className="text-sm text-gray-600">{booking.time} ({booking.duration || 1}س)</div>
+                                                            {booking.waterQuantity > 0 && <div className="text-xs text-blue-500 flex items-center gap-1 mt-1"><Droplets size={10}/> {booking.waterQuantity} كرتون ماء</div>}
                                                         </div>
-                                                    ))}
-                                                </div>
+                                                        <button onClick={()=>handleUserDeleteBooking(booking.id)} className="bg-red-100 text-red-600 p-2 rounded-lg hover:bg-red-200 transition" title="إلغاء الحجز"><Trash2 size={18}/></button>
+                                                    </div>
+                                                ))}</div>
                                             ) : (
                                                 <p className="text-center text-gray-500 py-4">لا توجد حجوزات قادمة مسجلة لهذا الرقم.</p>
                                             )}
@@ -867,11 +749,9 @@
                         </div>
                     )}
 
-                    {/* Success Toast */}
                     {showSuccess && (
                         <div className="fixed top-20 left-1/2 -translate-x-1/2 bg-gray-800 text-white px-6 py-3 rounded-full shadow-xl flex items-center gap-2 z-50 animate-bounce border-2 border-green-500">
-                            {isFreeBookingSuccess ? <Gift className="text-yellow-400" /> : <CheckCircle className="text-green-400" />}
-                            <span className="font-bold">{isFreeBookingSuccess ? "مبروك! تم تأكيد الحجز المجاني!" : "تم الحجز بنجاح!"}</span>
+                            <CheckCircle className="text-green-400" /> <span className="font-bold">تم الحجز بنجاح!</span>
                         </div>
                     )}
                 </div>
